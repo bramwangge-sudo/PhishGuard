@@ -1,14 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
- 
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
- 
-import '../constants/app_colors.dart';
+
 import '../models/detection_result.dart';
- 
+
 // ============================================================
 // PALET WARNA (merah dibuat lebih lembut: rose/coral)
 // ============================================================
@@ -17,9 +16,14 @@ const Color kDangerDeep = Color(0xFFE11D48); // rose-600, ujung gradient
 const Color kDangerBg = Color(0xFF3B1220); // latar gelap kemerahan
 const Color kSafe = Color(0xFF34D399);
 const Color kSafeDeep = Color(0xFF059669);
- 
+
+// Ganti placeholder berikut dengan jumlah pasti sesuai dataset kalian
+const String kTotalDatasetUrl = '22.889';
+const String kLegitimateDatasetUrl = '...';
+const String kPhishingDatasetUrl = '...';
+
 const String _apiBaseOverride = String.fromEnvironment('API_BASE');
- 
+
 String get apiBaseUrl {
   if (_apiBaseOverride.isNotEmpty) return _apiBaseOverride;
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
@@ -27,30 +31,31 @@ String get apiBaseUrl {
   }
   return 'http://127.0.0.1:8000';
 }
- 
+
 class DetectionPage extends StatefulWidget {
   const DetectionPage({super.key});
- 
+
   @override
   State<DetectionPage> createState() => _DetectionPageState();
 }
- 
+
 class _DetectionPageState extends State<DetectionPage> {
   final TextEditingController _urlController = TextEditingController();
- 
+
   bool _isLoading = false;
   String _error = '';
   DetectionResult? _result;
   int? _responseTimeMs;
   bool _isDarkMode = true;
- 
+
   @override
   void dispose() {
     _urlController.dispose();
     super.dispose();
   }
- 
+
   /// Validasi struktur URL sebelum dikirim ke backend.
+  /// Wajib diawali http://, https://, atau www. (case-insensitive).
   /// Tidak memeriksa apakah domain benar-benar terdaftar atau aktif.
   bool _looksLikeUrl(String input) {
     final value = input.trim();
@@ -59,10 +64,18 @@ class _DetectionPageState extends State<DetectionPage> {
     if (RegExp(r'[<>\"{}|\\^`]').hasMatch(value)) return false;
 
     // Hanya karakter yang lazim ditemukan pada URL.
-    if (!RegExp(r"^[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$").hasMatch(value)) return false;
+    if (!RegExp(r"^[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$").hasMatch(value)) {
+      return false;
+    }
     if (RegExp(r'%(?![0-9A-Fa-f]{2})').hasMatch(value)) return false;
 
-    final candidate = value.contains('://') ? value : 'https://$value';
+    // Wajib diawali http://, https://, atau www.
+    final hasProtocol =
+        RegExp(r'^https?://', caseSensitive: false).hasMatch(value);
+    final hasWww = RegExp(r'^www\.', caseSensitive: false).hasMatch(value);
+    if (!hasProtocol && !hasWww) return false;
+
+    final candidate = hasProtocol ? value : 'http://$value';
     final uri = Uri.tryParse(candidate);
     if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return false;
     if (uri.scheme != 'http' && uri.scheme != 'https') return false;
@@ -73,13 +86,23 @@ class _DetectionPageState extends State<DetectionPage> {
     final isIpv4 = RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$').hasMatch(host);
     if (isIpv4) {
       final parts = host.split('.');
-      if (parts.any((part) => int.tryParse(part) == null || int.parse(part) > 255)) return false;
+      if (parts.any((part) => int.tryParse(part) == null || int.parse(part) > 255)) {
+        return false;
+      }
     } else {
       if (!host.contains('.') || host.length > 253) return false;
       final labels = host.split('.');
-      if (labels.any((label) => label.isEmpty || label.length > 63 ||
-          !RegExp(r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$').hasMatch(label))) return false;
-      if (labels.last.length < 2 || !RegExp(r'^[a-z0-9-]+$').hasMatch(labels.last)) return false;
+      if (labels.any(
+        (label) =>
+            label.isEmpty ||
+            label.length > 63 ||
+            !RegExp(r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$').hasMatch(label),
+      )) {
+        return false;
+      }
+      if (labels.last.length < 2 || !RegExp(r'^[a-z0-9-]+$').hasMatch(labels.last)) {
+        return false;
+      }
     }
 
     try {
@@ -93,29 +116,30 @@ class _DetectionPageState extends State<DetectionPage> {
 
   Future<void> _analyze() async {
     final input = _urlController.text.trim();
- 
+
     if (input.isEmpty) {
       setState(() => _error = 'Masukkan URL terlebih dahulu.');
       return;
     }
- 
+
     if (!_looksLikeUrl(input)) {
       setState(() {
-        _error = 'Input tidak terdeteksi sebagai URL. '
-            'Pastikan ada nama domain, contoh: contoh.com/login';
+        _error =
+            'URL ditolak. Input tanpa protokol https://, http://, atau www. '
+            'tidak dapat dideteksi oleh sistem (contoh: https://contoh.com atau www.contoh.com).';
         _result = null; // hapus hasil lama agar tidak menyesatkan
         _responseTimeMs = null;
       });
       return;
     }
- 
+
     setState(() {
       _isLoading = true;
       _error = '';
     });
- 
+
     final stopwatch = Stopwatch()..start();
- 
+
     try {
       final response = await http
           .post(
@@ -124,38 +148,47 @@ class _DetectionPageState extends State<DetectionPage> {
             body: jsonEncode({'url': input}),
           )
           .timeout(const Duration(seconds: 15));
- 
+
       stopwatch.stop();
- 
+
       if (!mounted) return;
- 
+
       if (response.statusCode == 200) {
         final data =
             jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
- 
+
         setState(() {
           _result = DetectionResult.fromJson(data);
           _responseTimeMs = stopwatch.elapsedMilliseconds;
           _isLoading = false;
         });
       } else {
+        String serverDetail = '';
+        try {
+          final decoded =
+              jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+          serverDetail = decoded['detail']?.toString() ?? '';
+        } catch (_) {}
+
         setState(() {
           _error = response.statusCode == 422
-              ? 'Format URL tidak valid.'
+              ? (serverDetail.isNotEmpty
+                  ? serverDetail
+                  : 'URL ditolak. Pastikan diawali https://, http://, atau www.')
               : 'Server mengembalikan kesalahan (${response.statusCode}).';
           _isLoading = false;
         });
       }
     } on TimeoutException {
       if (!mounted) return;
- 
+
       setState(() {
         _error = 'Server tidak merespons. Coba lagi sebentar.';
         _isLoading = false;
       });
     } catch (_) {
       if (!mounted) return;
- 
+
       setState(() {
         _error =
             'Tidak dapat terhubung ke server ($apiBaseUrl). Pastikan backend FastAPI aktif.';
@@ -163,19 +196,19 @@ class _DetectionPageState extends State<DetectionPage> {
       });
     }
   }
- 
+
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
     final isSplit = width >= 980;
     final dark = _isDarkMode;
     final r = _result;
- 
+
     final bgScaffold = dark ? const Color(0xFF0B0F19) : const Color(0xFFF3F4F6);
     final bgAppBar = dark ? const Color(0xFF111827) : Colors.white;
     final textMain = dark ? Colors.white : const Color(0xFF1F2937);
     final textSub = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
- 
+
     // ---------------- Panel-panel ----------------
     final inputPanel = _Panel(
       icon: Icons.link_rounded,
@@ -183,7 +216,7 @@ class _DetectionPageState extends State<DetectionPage> {
       isDarkMode: dark,
       child: _buildInputBody(dark),
     );
- 
+
     final resultPanel = _Panel(
       icon: Icons.fact_check_outlined,
       title: 'HASIL ANALISIS',
@@ -193,7 +226,7 @@ class _DetectionPageState extends State<DetectionPage> {
           ? _EmptyHint(
               icon: Icons.shield_outlined,
               title: 'Belum ada hasil',
-              text: 'Masukkan URL lalu tekan "Analisis URL".',
+              text: 'Masukkan URL lalu tekan "Analisis".',
               isDarkMode: dark,
             )
           : _ResultBody(
@@ -202,7 +235,7 @@ class _DetectionPageState extends State<DetectionPage> {
               isDarkMode: dark,
             ),
     );
- 
+
     final featurePanel = _Panel(
       icon: Icons.tune_rounded,
       title: r == null ? 'DETAIL FITUR' : 'DETAIL FITUR (${r.featureCount})',
@@ -217,7 +250,7 @@ class _DetectionPageState extends State<DetectionPage> {
             )
           : _FeatureGrid(result: r, isDarkMode: dark),
     );
- 
+
     final forestPanel = _Panel(
       icon: Icons.account_tree_outlined,
       title: 'RANDOM FOREST',
@@ -229,45 +262,55 @@ class _DetectionPageState extends State<DetectionPage> {
             )
           : _ForestBody(result: r, isDarkMode: dark),
     );
- 
+
     final errorBanner = _error.isEmpty ? null : _buildErrorBanner(_error);
- 
+    final disclaimerFooter = _DisclaimerFooter(isDarkMode: dark);
+
     Widget body;
     if (isSplit) {
       body = Padding(
         padding: const EdgeInsets.all(20),
-        child: Row(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // KIRI: input + hasil prediksi
             Expanded(
-              flex: 4,
-              child: Column(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  inputPanel,
-                  if (errorBanner != null) ...[
-                    const SizedBox(height: 12),
-                    errorBanner,
-                  ],
-                  const SizedBox(height: 12),
-                  Expanded(child: resultPanel),
+                  // KIRI: input + hasil prediksi
+                  Expanded(
+                    flex: 4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        inputPanel,
+                        if (errorBanner != null) ...[
+                          const SizedBox(height: 12),
+                          errorBanner,
+                        ],
+                        const SizedBox(height: 12),
+                        Expanded(child: resultPanel),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  // KANAN: fitur + random forest
+                  Expanded(
+                    flex: 6,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: featurePanel),
+                        const SizedBox(height: 12),
+                        forestPanel,
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(width: 16),
-            // KANAN: fitur + random forest
-            Expanded(
-              flex: 6,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: featurePanel),
-                  const SizedBox(height: 12),
-                  forestPanel,
-                ],
-              ),
-            ),
+            const SizedBox(height: 12),
+            disclaimerFooter,
           ],
         ),
       );
@@ -292,19 +335,16 @@ class _DetectionPageState extends State<DetectionPage> {
             const SizedBox(height: 12),
             forestPanel,
             const SizedBox(height: 12),
-            Text(
-              'Hasil bersifat estimasi berdasarkan model Random Forest.',
-              style: TextStyle(fontSize: 12, color: textSub),
-            ),
+            disclaimerFooter,
           ],
         ),
       );
     }
- 
+
     return Scaffold(
       backgroundColor: bgScaffold,
       appBar: AppBar(
-        toolbarHeight: 68,
+        toolbarHeight: 74,
         backgroundColor: bgAppBar,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -359,11 +399,24 @@ class _DetectionPageState extends State<DetectionPage> {
                     ),
                   ),
                   const SizedBox(height: 2),
+                  const Text(
+                    'SEBAGAI ALAT BANTU PEMERIKSAAN AWAL URL',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
+                      color: Color(0xFF60A5FA),
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
                   Text(
                     'Deteksi Dengan Model Ai Random Forest & Fitur Leksikal',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: textSub, height: 1.2),
+                    style: TextStyle(fontSize: 11, color: textSub, height: 1.2),
                   ),
                 ],
               ),
@@ -413,7 +466,7 @@ class _DetectionPageState extends State<DetectionPage> {
       body: SafeArea(child: body),
     );
   }
- 
+
   // ---------------- Isi panel INPUT URL ----------------
   Widget _buildInputBody(bool dark) {
     final fillColor = dark ? const Color(0xFF0B0F19) : Colors.white;
@@ -421,7 +474,7 @@ class _DetectionPageState extends State<DetectionPage> {
         dark ? const Color(0xFF374151) : const Color(0xFFD1D5DB);
     final textMain = dark ? Colors.white : const Color(0xFF1F2937);
     final textSub = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
- 
+
     final field = TextField(
       controller: _urlController,
       keyboardType: TextInputType.url,
@@ -432,12 +485,13 @@ class _DetectionPageState extends State<DetectionPage> {
       style: mono(14).copyWith(color: textMain),
       decoration: InputDecoration(
         isDense: true,
+        hintText: 'https://contoh.com atau www.contoh.com',
         prefixIcon: const Icon(
           Icons.link_rounded,
           size: 20,
           color: Color(0xFF60A5FA),
         ),
-        hintStyle: TextStyle(fontSize: 14, color: textSub),
+        hintStyle: TextStyle(fontSize: 13, color: textSub),
         filled: true,
         fillColor: fillColor,
         contentPadding:
@@ -447,7 +501,7 @@ class _DetectionPageState extends State<DetectionPage> {
         focusedBorder: _outline(const Color(0xFF3B82F6), 2),
       ),
     );
- 
+
     final button = SizedBox(
       height: 50,
       child: ElevatedButton(
@@ -483,7 +537,7 @@ class _DetectionPageState extends State<DetectionPage> {
               ),
       ),
     );
- 
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -509,6 +563,11 @@ class _DetectionPageState extends State<DetectionPage> {
               children: [field, const SizedBox(height: 10), button],
             );
           },
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Catatan: URL tanpa protokol https://, http://, atau www. akan ditolak.',
+          style: TextStyle(fontSize: 11, color: textSub),
         ),
         const SizedBox(height: 12),
         Wrap(
@@ -543,14 +602,14 @@ class _DetectionPageState extends State<DetectionPage> {
       ],
     );
   }
- 
+
   OutlineInputBorder _outline(Color color, double width) {
     return OutlineInputBorder(
       borderRadius: BorderRadius.circular(12),
       borderSide: BorderSide(color: color, width: width),
     );
   }
- 
+
   Widget _buildErrorBanner(String message) {
     return Container(
       padding: const EdgeInsets.all(12),
@@ -579,7 +638,48 @@ class _DetectionPageState extends State<DetectionPage> {
     );
   }
 }
- 
+
+// ============================================================
+// DISCLAIMER & INFO DATASET
+// ============================================================
+class _DisclaimerFooter extends StatelessWidget {
+  final bool isDarkMode;
+
+  const _DisclaimerFooter({required this.isDarkMode});
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = isDarkMode ? const Color(0xFF111827) : Colors.white;
+    final border =
+        isDarkMode ? const Color(0xFF1F2937) : const Color(0xFFE5E7EB);
+    final textSub =
+        isDarkMode ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Hasil dari aplikasi ini tidak memiliki jaminan bahwa 100% URL tersebut aman / phishing, aplikasi ini hanya sebagai alat bantu pemeriksaan awal.',
+            style: TextStyle(fontSize: 11.5, height: 1.45, color: textSub),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Aplikasi / Model aplikasi ini dilatih dengan total data $kTotalDatasetUrl Url, $kLegitimateDatasetUrl Url Legitimate , $kPhishingDatasetUrl Url Phishing.',
+            style: TextStyle(fontSize: 11.5, height: 1.45, color: textSub),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 // ============================================================
 // PANEL UMUM (header strip + isi)
 // ============================================================
@@ -588,10 +688,10 @@ class _Panel extends StatelessWidget {
   final String title;
   final Widget child;
   final bool isDarkMode;
- 
+
   /// true -> panel mengisi sisa tinggi & isinya bisa di-scroll sendiri
   final bool fill;
- 
+
   const _Panel({
     required this.icon,
     required this.title,
@@ -599,7 +699,7 @@ class _Panel extends StatelessWidget {
     required this.isDarkMode,
     this.fill = false,
   });
- 
+
   @override
   Widget build(BuildContext context) {
     final bg = isDarkMode ? const Color(0xFF111827) : Colors.white;
@@ -609,7 +709,7 @@ class _Panel extends StatelessWidget {
         isDarkMode ? const Color(0xFF1B2540) : const Color(0xFFE8EEF9);
     final headerFg =
         isDarkMode ? const Color(0xFF93C5FD) : const Color(0xFF2563EB);
- 
+
     final header = Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -634,7 +734,7 @@ class _Panel extends StatelessWidget {
         ],
       ),
     );
- 
+
     final Widget body = fill
         ? Expanded(
             child: SingleChildScrollView(
@@ -643,7 +743,7 @@ class _Panel extends StatelessWidget {
             ),
           )
         : Padding(padding: const EdgeInsets.all(16), child: child);
- 
+
     return Container(
       decoration: BoxDecoration(
         color: bg,
@@ -669,26 +769,26 @@ class _Panel extends StatelessWidget {
     );
   }
 }
- 
+
 class _EmptyHint extends StatelessWidget {
   final IconData icon;
   final String title;
   final String text;
   final bool isDarkMode;
- 
+
   const _EmptyHint({
     required this.icon,
     required this.title,
     required this.text,
     required this.isDarkMode,
   });
- 
+
   @override
   Widget build(BuildContext context) {
     final textMain = isDarkMode ? Colors.white : const Color(0xFF1F2937);
     final textSub =
         isDarkMode ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
- 
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 28),
       child: Center(
@@ -716,7 +816,7 @@ class _EmptyHint extends StatelessWidget {
     );
   }
 }
- 
+
 // ============================================================
 // ISI PANEL HASIL ANALISIS
 // ============================================================
@@ -724,13 +824,13 @@ class _ResultBody extends StatelessWidget {
   final DetectionResult result;
   final int? responseTimeMs;
   final bool isDarkMode;
- 
+
   const _ResultBody({
     required this.result,
     required this.responseTimeMs,
     required this.isDarkMode,
   });
- 
+
   @override
   Widget build(BuildContext context) {
     final style = kVerdictStyles[result.level]!;
@@ -740,7 +840,7 @@ class _ResultBody extends StatelessWidget {
     final isSafe = result.level == VerdictLevel.safe;
     final displayPercent = isSafe ? pctLegit : pctPhish;
     final accent = isSafe ? kSafe : kDanger;
- 
+
     final textMain = isDarkMode ? Colors.white : const Color(0xFF1F2937);
     final textSub =
         isDarkMode ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
@@ -752,7 +852,7 @@ class _ResultBody extends StatelessWidget {
         isDarkMode ? const Color(0xFF374151) : const Color(0xFFD1D5DB);
     final textUrl =
         isDarkMode ? const Color(0xFFE5E7EB) : const Color(0xFF111827);
- 
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -917,16 +1017,16 @@ class _ResultBody extends StatelessWidget {
     );
   }
 }
- 
+
 // ============================================================
 // ISI PANEL DETAIL FITUR
 // ============================================================
 class _FeatureGrid extends StatelessWidget {
   final DetectionResult result;
   final bool isDarkMode;
- 
+
   const _FeatureGrid({required this.result, required this.isDarkMode});
- 
+
   @override
   Widget build(BuildContext context) {
     final textMain = isDarkMode ? Colors.white : const Color(0xFF1F2937);
@@ -934,7 +1034,7 @@ class _FeatureGrid extends StatelessWidget {
         isDarkMode ? const Color(0xFF0B0F19) : const Color(0xFFF9FAFB);
     final gridBorder =
         isDarkMode ? const Color(0xFF374151) : const Color(0xFFD1D5DB);
- 
+
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -947,7 +1047,7 @@ class _FeatureGrid extends StatelessWidget {
       itemCount: result.features.length,
       itemBuilder: (context, index) {
         final item = result.features[index];
- 
+
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
@@ -985,31 +1085,31 @@ class _FeatureGrid extends StatelessWidget {
     );
   }
 }
- 
+
 // ============================================================
 // ISI PANEL RANDOM FOREST
 // ============================================================
 class _ForestBody extends StatelessWidget {
   final DetectionResult result;
   final bool isDarkMode;
- 
+
   const _ForestBody({required this.result, required this.isDarkMode});
- 
+
   @override
   Widget build(BuildContext context) {
     final textSub =
         isDarkMode ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
     final textBody =
         isDarkMode ? const Color(0xFFD1D5DB) : const Color(0xFF4B5563);
- 
+
     final isSafe = result.level == VerdictLevel.safe;
     final total = result.totalTrees;
     final phishVotes = result.treeVotes.clamp(0, total).toInt();
     final legitVotes = total - phishVotes;
- 
+
     final phishFlex = phishVotes;
     final legitFlex = legitVotes;
- 
+
     Widget stat(String label, String value, {Color? valueColor, String? tag}) {
       return Expanded(
         child: Column(
@@ -1059,7 +1159,7 @@ class _ForestBody extends StatelessWidget {
         ),
       );
     }
- 
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1132,7 +1232,7 @@ class _ForestBody extends StatelessWidget {
     );
   }
 }
- 
+
 // ============================================================
 // WIDGET KECIL
 // ============================================================
@@ -1143,7 +1243,7 @@ class _RiskScoreGauge extends StatelessWidget {
   final String subLabel;
   final bool isSafe;
   final bool isDarkMode;
- 
+
   const _RiskScoreGauge({
     required this.probability,
     required this.percent,
@@ -1152,12 +1252,12 @@ class _RiskScoreGauge extends StatelessWidget {
     required this.isSafe,
     required this.isDarkMode,
   });
- 
+
   @override
   Widget build(BuildContext context) {
     final value = probability.clamp(0.0, 1.0).toDouble();
     final ringColor = isSafe ? kSafe : kDanger;
- 
+
     return SizedBox(
       width: 104,
       height: 104,
@@ -1227,38 +1327,38 @@ class _RiskScoreGauge extends StatelessWidget {
     );
   }
 }
- 
+
 class _RiskRingPainter extends CustomPainter {
   final double progress;
   final Color ringColor;
   final bool isDarkMode;
- 
+
   _RiskRingPainter({
     required this.progress,
     required this.ringColor,
     required this.isDarkMode,
   });
- 
+
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = math.min(size.width, size.height) / 2 - 4;
     final rect = Rect.fromCircle(center: center, radius: radius);
- 
+
     const startAngle = -math.pi / 2;
     final sweepAngle = 2 * math.pi * progress;
- 
+
     final bgPaint = Paint()
       ..color = isDarkMode ? const Color(0xFF374151) : const Color(0xFFD1D5DB)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 6;
- 
+
     canvas.drawCircle(center, radius, bgPaint);
- 
+
     if (sweepAngle <= 0.01) return;
- 
+
     final endColor = ringColor == kDanger ? kDangerDeep : kSafeDeep;
- 
+
     // Glow lembut di belakang arc
     final glowPaint = Paint()
       ..color = ringColor.withOpacity(0.35)
@@ -1267,7 +1367,7 @@ class _RiskRingPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
     canvas.drawArc(rect, startAngle, sweepAngle, false, glowPaint);
- 
+
     // Arc utama dengan gradient
     final fgPaint = Paint()
       ..shader = SweepGradient(
@@ -1279,10 +1379,10 @@ class _RiskRingPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 6
       ..strokeCap = StrokeCap.round;
- 
+
     canvas.drawArc(rect, startAngle, sweepAngle, false, fgPaint);
   }
- 
+
   @override
   bool shouldRepaint(covariant _RiskRingPainter oldDelegate) {
     return oldDelegate.progress != progress ||
@@ -1290,18 +1390,18 @@ class _RiskRingPainter extends CustomPainter {
         oldDelegate.isDarkMode != isDarkMode;
   }
 }
- 
+
 class _ProbabilityLegend extends StatelessWidget {
   final String label;
   final int percent;
   final Color color;
- 
+
   const _ProbabilityLegend({
     required this.label,
     required this.percent,
     required this.color,
   });
- 
+
   @override
   Widget build(BuildContext context) {
     return Row(
@@ -1328,19 +1428,19 @@ class _ProbabilityLegend extends StatelessWidget {
     );
   }
 }
- 
+
 class _ProbabilityBar extends StatelessWidget {
   final double pPhish;
   final bool isDarkMode;
- 
+
   const _ProbabilityBar({required this.pPhish, required this.isDarkMode});
- 
+
   @override
   Widget build(BuildContext context) {
     final safePhish = pPhish.clamp(0.0, 1.0).toDouble();
     final pctPhish = (safePhish * 100).round().clamp(0, 100);
     final pctLegit = 100 - pctPhish;
- 
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(999),
       child: Container(
@@ -1350,7 +1450,7 @@ class _ProbabilityBar extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final legitWidth = constraints.maxWidth * (pctLegit / 100.0);
- 
+
             return Row(
               children: [
                 Container(
@@ -1374,7 +1474,7 @@ class _ProbabilityBar extends StatelessWidget {
     );
   }
 }
- 
+
 TextStyle mono(double size) {
   return TextStyle(
     fontFamily: 'monospace',
@@ -1382,4 +1482,3 @@ TextStyle mono(double size) {
     fontWeight: FontWeight.w600,
   );
 }
- 

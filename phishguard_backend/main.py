@@ -1,4 +1,3 @@
-
 import joblib
 import pandas as pd
 import numpy as np
@@ -6,8 +5,9 @@ import re
 import ipaddress
 import tldextract
 import traceback
+import socket
 
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -110,20 +110,17 @@ def input_untuk_random_forest(model_obj, df):
     return hasil
 
 
-
 # ==========================================
 # VALIDASI STRUKTUR URL
 # ==========================================
 
 def validasi_url(url: str) -> bool:
     """
-    Memastikan input memiliki struktur URL HTTP/HTTPS dan hostname valid.
+    Memastikan input diawali http://, https://, atau www.
+    serta memiliki struktur URL/hostname yang valid.
     Validasi ini tidak melakukan DNS lookup, sehingga tidak menjamin
     domain benar-benar aktif/terdaftar.
     """
-    from urllib.parse import urlsplit
-    import socket
-
     value = str(url).strip()
 
     # URL kosong, terlalu panjang, atau mengandung whitespace/control char.
@@ -141,8 +138,13 @@ def validasi_url(url: str) -> bool:
     if re.search(r'%(?![0-9a-fA-F]{2})', value):
         return False
 
-    # URL tanpa skema tetap boleh, misalnya google.com/login.
-    candidate = value if re.match(r'^https?://', value, re.IGNORECASE) else 'https://' + value
+    # WAJIB diawali http://, https://, atau www. (tanpa awalan ini ditolak)
+    if re.match(r'^https?://', value, re.IGNORECASE):
+        candidate = value
+    elif re.match(r'^www\.', value, re.IGNORECASE):
+        candidate = 'http://' + value
+    else:
+        return False
 
     try:
         parsed = urlsplit(candidate)
@@ -438,8 +440,9 @@ def predict_url(request: URLRequest):
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    "URL tidak valid. Masukkan alamat website dengan "
-                    "domain yang benar, contoh: https://google.com"
+                    "URL ditolak. Masukkan URL yang diawali "
+                    "https://, http://, atau www. "
+                    "(contoh: https://example.com atau www.example.com)"
                 )
             )
 

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../constants/app_colors.dart';
 
 const double kWarnThreshold = 0.5; // >= 50% -> Mencurigakan
 const double kPhishThreshold = 0.8; // >= 80% -> Phishing
