@@ -5,9 +5,8 @@ import re
 import ipaddress
 import tldextract
 import traceback
-import socket
 
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -111,99 +110,18 @@ def input_untuk_random_forest(model_obj, df):
 
 
 # ==========================================
-# VALIDASI STRUKTUR URL
+# VALIDASI AWALAN URL
 # ==========================================
 
 def validasi_url(url: str) -> bool:
     """
-    Memastikan input diawali http://, https://, atau www.
-    serta memiliki struktur URL/hostname yang valid.
-    Validasi ini tidak melakukan DNS lookup, sehingga tidak menjamin
-    domain benar-benar aktif/terdaftar.
+    Hanya membatasi input yang tidak diawali http://, https://, atau www.
     """
     value = str(url).strip()
-
-    # URL kosong, terlalu panjang, atau mengandung whitespace/control char.
-    if not value or len(value) > 2048:
+    if not value:
         return False
 
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
-        return False
-
-    # Tolak karakter yang tidak valid/berisiko pada URL mentah.
-    if any(ch in value for ch in '<>"{}|\\^`'):
-        return False
-
-    # Persentase harus diikuti dua digit heksadesimal.
-    if re.search(r'%(?![0-9a-fA-F]{2})', value):
-        return False
-
-    # WAJIB diawali http://, https://, atau www. (tanpa awalan ini ditolak)
-    if re.match(r'^https?://', value, re.IGNORECASE):
-        candidate = value
-    elif re.match(r'^www\.', value, re.IGNORECASE):
-        candidate = 'http://' + value
-    else:
-        return False
-
-    try:
-        parsed = urlsplit(candidate)
-
-        if parsed.scheme.lower() not in ("http", "https"):
-            return False
-
-        if not parsed.netloc or not parsed.hostname:
-            return False
-
-        # Memaksa pemeriksaan port agar port non-angka / di luar rentang ditolak.
-        port = parsed.port
-        if port is not None and not (1 <= port <= 65535):
-            return False
-
-        host = parsed.hostname.rstrip(".").lower()
-        if not host or len(host) > 253:
-            return False
-
-        # Terima alamat IP valid (IPv4/IPv6).
-        try:
-            ipaddress.ip_address(host)
-            return True
-        except ValueError:
-            pass
-
-        # Normalisasi nama domain internasional (IDN) ke ASCII.
-        try:
-            host_ascii = host.encode("idna").decode("ascii")
-        except (UnicodeError, ValueError):
-            return False
-
-        if len(host_ascii) > 253 or "." not in host_ascii:
-            return False
-
-        labels = host_ascii.split(".")
-        if len(labels) < 2:
-            return False
-
-        label_pattern = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-
-        for label in labels:
-            if not label or len(label) > 63:
-                return False
-            if not label_pattern.fullmatch(label):
-                return False
-
-        # TLD harus berupa huruf 2-63 karakter atau punycode.
-        tld = labels[-1]
-        if not (
-            re.fullmatch(r"[a-z]{2,63}", tld)
-            or re.fullmatch(r"xn--[a-z0-9-]{2,}", tld)
-        ):
-            return False
-
-        return True
-
-    except (ValueError, UnicodeError, socket.error):
-        return False
+    return bool(re.match(r"^(?:https?://|www\.)", value, re.IGNORECASE))
 
 
 # ==========================================
@@ -219,9 +137,14 @@ def ekstrak_fitur_baru(url):
     else:
         url_parse = url
 
-    p = urlparse(url_parse)
-    host = (p.hostname or "").lower()
-    path = p.path or ""
+    try:
+        p = urlparse(url_parse)
+        host = (p.hostname or "").lower()
+        path = p.path or ""
+    except ValueError:
+        host = ""
+        path = ""
+        p = None
 
     def words(s):
         return [
@@ -247,17 +170,20 @@ def ekstrak_fitur_baru(url):
     except ValueError:
         is_ip = 0
 
-    def hitung_nb_subdomains(url):
+    def hitung_nb_subdomains(url_val):
 
-        url = str(url).strip()
+        url_str = str(url_val).strip()
 
-        if not url or url.lower() == "nan":
+        if not url_str or url_str.lower() == "nan":
             return 0
 
-        if "://" not in url:
-            url = "http://" + url
+        if "://" not in url_str:
+            url_str = "http://" + url_str
 
-        hasil = tldextract.extract(url)
+        try:
+            hasil = tldextract.extract(url_str)
+        except Exception:
+            return 0
 
         if not hasil.subdomain:
             return 0
@@ -271,10 +197,14 @@ def ekstrak_fitur_baru(url):
     digit_url = sum(c.isdigit() for c in url)
     digit_host = sum(c.isdigit() for c in host)
 
-    try:
-        has_port = int(p.port is not None)
-    except ValueError:
-        has_port = 0
+    has_port = 0
+    if p is not None:
+        try:
+            has_port = int(p.port is not None)
+        except ValueError:
+            has_port = 0
+
+    scheme_val = p.scheme.lower() if p is not None else ""
 
     fitur = {
         "length_url": len(url),
@@ -308,7 +238,7 @@ def ekstrak_fitur_baru(url):
             "http" in path.lower()
         ),
         "https_token": int(
-            p.scheme.lower() == "http"
+            scheme_val == "http"
         ),
         "ratio_digits_url": (
             digit_url / len(url) if url else 0
@@ -435,7 +365,7 @@ def predict_url(request: URLRequest):
                 detail="URL tidak boleh kosong."
             )
 
-        # VALIDASI STRUKTUR URL SEBELUM MASUK KE EKSTRAKSI FITUR/MODEL
+        # VALIDASI AWALAN URL SEBELUM MASUK KE EKSTRAKSI FITUR/MODEL
         if not validasi_url(url_input):
             raise HTTPException(
                 status_code=422,

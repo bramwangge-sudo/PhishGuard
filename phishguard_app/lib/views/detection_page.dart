@@ -54,64 +54,13 @@ class _DetectionPageState extends State<DetectionPage> {
     super.dispose();
   }
 
-  /// Validasi struktur URL sebelum dikirim ke backend.
-  /// Wajib diawali http://, https://, atau www. (case-insensitive).
-  /// Tidak memeriksa apakah domain benar-benar terdaftar atau aktif.
+  /// Hanya membatasi input yang tidak diawali http://, https://, atau www.
   bool _looksLikeUrl(String input) {
     final value = input.trim();
-    if (value.isEmpty || value.length > 2048) return false;
-    if (RegExp(r'\s').hasMatch(value)) return false;
-    if (RegExp(r'[<>\"{}|\\^`]').hasMatch(value)) return false;
+    if (value.isEmpty) return false;
 
-    // Hanya karakter yang lazim ditemukan pada URL.
-    if (!RegExp(r"^[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$").hasMatch(value)) {
-      return false;
-    }
-    if (RegExp(r'%(?![0-9A-Fa-f]{2})').hasMatch(value)) return false;
-
-    // Wajib diawali http://, https://, atau www.
-    final hasProtocol =
-        RegExp(r'^https?://', caseSensitive: false).hasMatch(value);
-    final hasWww = RegExp(r'^www\.', caseSensitive: false).hasMatch(value);
-    if (!hasProtocol && !hasWww) return false;
-
-    final candidate = hasProtocol ? value : 'http://$value';
-    final uri = Uri.tryParse(candidate);
-    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return false;
-    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
-    if (uri.userInfo.isNotEmpty) return false;
-
-    final host = uri.host.toLowerCase();
-    if (host == 'localhost') return false;
-    final isIpv4 = RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$').hasMatch(host);
-    if (isIpv4) {
-      final parts = host.split('.');
-      if (parts.any((part) => int.tryParse(part) == null || int.parse(part) > 255)) {
-        return false;
-      }
-    } else {
-      if (!host.contains('.') || host.length > 253) return false;
-      final labels = host.split('.');
-      if (labels.any(
-        (label) =>
-            label.isEmpty ||
-            label.length > 63 ||
-            !RegExp(r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$').hasMatch(label),
-      )) {
-        return false;
-      }
-      if (labels.last.length < 2 || !RegExp(r'^[a-z0-9-]+$').hasMatch(labels.last)) {
-        return false;
-      }
-    }
-
-    try {
-      final port = uri.port;
-      if (port < 1 || port > 65535) return false;
-    } catch (_) {
-      return false;
-    }
-    return true;
+    return RegExp(r'^(https?:\/\/|www\.)', caseSensitive: false)
+        .hasMatch(value);
   }
 
   Future<void> _analyze() async {
