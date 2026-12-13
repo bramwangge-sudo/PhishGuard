@@ -618,11 +618,6 @@ class _DisclaimerFooter extends StatelessWidget {
             'Hasil dari aplikasi ini tidak memiliki jaminan bahwa 100% URL tersebut aman / phishing, aplikasi ini hanya sebagai alat bantu pemeriksaan awal.',
             style: TextStyle(fontSize: 11.5, height: 1.45, color: textSub),
           ),
-          const SizedBox(height: 4),
-          Text(
-            'Aplikasi / Model aplikasi ini dilatih dengan total data $kTotalDatasetUrl Url, $kLegitimateDatasetUrl Url Legitimate , $kPhishingDatasetUrl Url Phishing.',
-            style: TextStyle(fontSize: 11.5, height: 1.45, color: textSub),
-          ),
         ],
       ),
     );
